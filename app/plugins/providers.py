@@ -190,6 +190,7 @@ class PrecheckReq(BaseModel):
     model: str
     params: dict = Field(default_factory=dict)
     inputs: list = Field(default_factory=list)
+    confirm_mode: str | None = None
     confirm_cost: bool = False
     confirm_upload: bool = False
 

@@ -689,7 +689,7 @@ def t_submit_job(a, ctx):
     spec = {"task": a.get("task"), "model": a.get("model"), "tool": a.get("tool"), "params": params,
             "inputs": [{"asset": i["asset"], **({"role": i["role"]} if i.get("role") else {})} for i in a.get("inputs") or []],
             "project": a.get("project", "default"), "title": a.get("title", ""), "meta": meta,
-            "confirm_cost": bool(a.get("confirm_cost")), "confirm_upload": bool(a.get("confirm_upload"))}
+            "confirm_mode": a.get("confirm_mode"), "confirm_cost": bool(a.get("confirm_cost")), "confirm_upload": bool(a.get("confirm_upload"))}
     j = http("POST", "/api/jobs", {k: v for k, v in spec.items() if v is not None})
     if a.get("wait_s", 300) > 0:
         j = wait_job(j["id"], float(a.get("wait_s", 300)), ctx)
@@ -746,8 +746,10 @@ def t_update_asset(a, _ctx):
 
 
 def t_retry_job(a, ctx):
-    j = http("POST", f"/api/jobs/{urllib.parse.quote(a['id'])}/retry",
-             {"confirm_cost": bool(a.get("confirm_cost")), "confirm_upload": bool(a.get("confirm_upload"))})
+    body = {"confirm_cost": bool(a.get("confirm_cost")), "confirm_upload": bool(a.get("confirm_upload"))}
+    if a.get("confirm_mode"):
+        body["confirm_mode"] = a["confirm_mode"]
+    j = http("POST", f"/api/jobs/{urllib.parse.quote(a['id'])}/retry", body)
     if a.get("wait_s", 300) > 0:
         j = wait_job(j["id"], float(a.get("wait_s", 300)), ctx)
     return finished(j, bool(a.get("preview", True)))
@@ -940,7 +942,7 @@ TOOLS = [
          "style": {"description": "project style guide for this job: omit / 'auto' = apply it; 'off' = do not; or {apply?: bool, variant?: image|texture|sprite|ui_icon|video|audio, strength?: light|normal|strong, version?: int}",
                    "anyOf": [{"type": "string", "enum": ["auto", "off"]}, O]},
          "wait_s": {**I, "description": "seconds to wait for the result; 0 = return the queued job at once"},
-         "preview": {**B, "description": "return image previews of the outputs (default true)"}, "confirm_cost": B, "confirm_upload": B},
+         "preview": {**B, "description": "return image previews of the outputs (default true)"}, "confirm_mode": S, "confirm_cost": B, "confirm_upload": B},
      }, "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False}, "fn": t_submit_job},
     {"name": "get_job", "description": "A job's status / progress / error, and its output assets when done. wait_s > 0 waits for it to finish.",
      "inputSchema": {"type": "object", "properties": {"id": S, "wait_s": I, "preview": B}, "required": ["id"]}, "annotations": RO, "fn": t_get_job},
@@ -965,7 +967,7 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {"id": S, "name": S, "tags": {"type": "array", "items": S}, "rating": I, "notes": S, "favorite": B}, "required": ["id"]},
      "fn": t_update_asset},
     {"name": "retry_job", "description": "Run a failed or cancelled job again with the same settings (new job, same queue). Cloud jobs need confirm_cost / confirm_upload again.",
-     "inputSchema": {"type": "object", "properties": {"id": S, "wait_s": I, "preview": B, "confirm_cost": B, "confirm_upload": B}, "required": ["id"]},
+     "inputSchema": {"type": "object", "properties": {"id": S, "wait_s": I, "preview": B, "confirm_mode": S, "confirm_cost": B, "confirm_upload": B}, "required": ["id"]},
      "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False}, "fn": t_retry_job},
     {"name": "delete_asset", "description": "Delete an asset (moved to the project's .trash). Without confirm=true it only explains what would be deleted: ask the user first.",
      "inputSchema": {"type": "object", "properties": {"id": S, "confirm": {**B, "description": "must be true, after the user agreed"}}, "required": ["id"]},
@@ -1066,7 +1068,7 @@ def call_tool(name: str, args: dict, token=None, emit=None, allow_paths=True) ->
     except StudioError as e:
         err = {"error": str(e), **({"kind": e.kind} if e.kind else {}), **({"fix": e.fix} if e.fix else {}), **e.extra}
         if e.kind in ("confirm", "consent"):
-            err["hint"] = "Ask the user, then call again with confirm_cost / confirm_upload = true."
+            err["hint"] = "Ask the user, then call again with confirm_cost / confirm_upload = true. Echo confirm_mode if returned."
         return {"content": [{"type": "text", "text": json.dumps(err, ensure_ascii=False)}], "isError": True}
     except KeyError as e:
         return {"content": [{"type": "text", "text": f"missing argument {e}"}], "isError": True}

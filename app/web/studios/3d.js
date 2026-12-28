@@ -150,7 +150,10 @@ function extraPanel(kit, t) {
     const upd = () => {
       const m = kit.picker?.model;
       const tex = m?.features?.texture;
-      const txt = tex === 'vertex_colors' ? ' This model paints vertex colours (no UV texture). For a PBR texture, send the mesh to the Texture tab (Hunyuan3D 2.1).'
+      const txt = m?.cloud?.provider === 'rodin'
+        ? (m.cloud.key_mode === 'trial' ? ' Rodin public trial (shared, limited). Upload one non-sensitive image for evaluation.'
+          : ' Rodin uploads one image and may charge your personal key. Confirm the cost before generating.')
+        : tex === 'vertex_colors' ? ' This model paints vertex colours (no UV texture). For a PBR texture, send the mesh to the Texture tab (Hunyuan3D 2.1).'
         : tex === 'pbr' ? ' This model bakes a UV-unwrapped PBR texture in the same job (CPU baker).'
         : tex === 'none' ? ' Geometry only (white mesh). To paint it, send the mesh to the Texture tab (Hunyuan3D 2.1 uses the stored input image as the reference).'
         : ' “Paint texture too” runs the texture stage right after the shape with the settings of the Texture tab. Shape ~1 min, texture 3-5 min (Balanced).';

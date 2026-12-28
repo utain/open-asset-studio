@@ -544,13 +544,16 @@ class JobManager:
                 ctx.progress(None, "Cancelling...")
         return self.public(job)
 
-    def retry(self, jid: str, confirm_cost: bool = False, confirm_upload: bool = False) -> dict:
+    def retry(self, jid: str, confirm_cost: bool = False, confirm_upload: bool = False,
+              confirm_mode: str | None = None) -> dict:
         old = self.get(jid)
         spec = {k: old.get(k) for k in ("task", "model", "tool", "params", "inputs", "project", "title", "meta")}
         if old.get("tool"):
             spec["task"] = None
         spec["retry_of"] = jid
-        if (old.get("cost") or {}).get("confirmed") or confirm_cost:   # the user already confirmed this cost once
+        spec["confirm_mode"] = confirm_mode
+        cost = old.get("cost") or {}
+        if confirm_cost or (cost.get("provider") != "rodin" and cost.get("confirmed")):
             spec["confirm_cost"] = True
         spec["confirm_upload"] = confirm_upload
         return self.submit(spec)

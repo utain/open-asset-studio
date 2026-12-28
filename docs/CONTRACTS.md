@@ -704,6 +704,7 @@ P.clis()                               # detected subscription CLIs (display dat
 | `openai` | `OPENAI_API_KEY` | `GET /v1/models` |
 | `gemini` | `GEMINI_API_KEY`, `GOOGLE_API_KEY` | `GET /v1beta/models` |
 | `elevenlabs` | `ELEVENLABS_API_KEY`, `XI_API_KEY` | `GET /v1/user/subscription` (characters left) |
+| `rodin` | `HYPER3D_API_KEY` (optional) | `GET /api/v2/check_balance` (personal key only, cloud enabled) |
 | `meshy` | `MESHY_API_KEY` | `GET /openapi/v1/balance` (credits) |
 | `tripo` | `TRIPO_API_KEY` | `GET /v3/account/balance` (credits) |
 | `openai_compat:<name>` | key optional (secrets file) | `GET {base_url}/models` |
@@ -725,7 +726,7 @@ models:
     provider: fal                                          # see 8.1
     remote: {t2i: fal-ai/flux-2-pro, edit: fal-ai/flux-2-pro/edit}   # or remote_model: <id> (all tasks)
     adapter: openai                                        # optional; default = provider (fal, replicate, openai, gemini,
-                                                           # elevenlabs, meshy, tripo, openrouter; openai_compat:* -> openai)
+                                                           # elevenlabs, meshy, tripo, rodin, openrouter; openai_compat:* -> openai)
     api: el_sfx                                            # optional sub-API of the adapter (el_tts, gemini_tts, or_chat ...)
     request: {size: wh, images: image_urls, n: num_images, map: {seed: seed}}   # fal / Replicate input mapping (app/cloud/common.py)
     pricing: {first_megapixel: 0.03, per_megapixel: 0.015}
@@ -772,6 +773,19 @@ Outputs: images → PNG, meshes → GLB (+ preview attachment), audio → wav / 
 assets with `x_voice`. Inputs are sent as data: URIs (fal, Replicate, Meshy, OpenRouter, Gemini inline data),
 multipart (OpenAI edits) or the provider's upload endpoint (Tripo `/v3/files`).
 
+**Rodin** (`rodin-image3d`, `shape`) requires an explicit model id and one image. When cloud is enabled the
+model is ready even without a key. Blank settings select the limited public trial at request time. No trial key
+is written to disk. The cost dialog always asks, including on retry. REST and MCP clients should show the
+`confirm` message and return its `confirm_mode` (`trial` or `personal`) with `confirm_cost: true` only after
+approval. A changed mode requires fresh confirmation. The personal estimate uses 0.5 credits at $1.50 per credit
+as a budgeting assumption. The trial counts as $0 against personal spend. Verify prices for your plan.
+
+The [Gen-2.5 request](https://docs.hyper3d.ai/en/api-specification/rodin-gen2-5) sends one PNG as `images`,
+`tier=Gen-2.5-Low`, `mesh_mode=Raw`, `quality=low`, `material=PBR` and `geometry_file_format=glb`. Wait for
+[all jobs](https://docs.hyper3d.ai/en/api-specification/check-status) before fetching the
+[download list](https://docs.hyper3d.ai/en/api-specification/download-results). The signed HTTPS GET uses
+a separate transport without credentials or redirects. A timeout or failed download does not cancel a remote job.
+
 ### 8.4 API (`/api/x/providers`)
 
 `GET /` → `{allow_cloud, budget_usd, confirm_usd, providers[], endpoints[], price_overrides, spend, models[]}` ·
@@ -796,7 +810,8 @@ returned.
 `tests/fixtures/cloud_mock.py` imitates every provider's submit / poll / result shapes. Run it
 (`envs/core/bin/python tests/fixtures/cloud_mock.py --port 7899`) and start a core with
 `STUDIO_CLOUD_MOCK=http://127.0.0.1:7899` (provider `p`, base kind `k` → `<mock>/<p>/<k>`); any key works except one
-containing `bad`. Unit tests: `tests/test_cloud.py`.
+containing `bad`. Unit tests: `tests/test_cloud.py`. Rodin refuses mock URLs and base overrides to protect credentials.
+Its tests replace the HTTP transport in process instead.
 
 ## 9. Profiles, export presets, licence filter (`app/profiles.py`, `app/licensing.py`, `app/media.py`)
 
@@ -1243,3 +1258,6 @@ MCP: `get_asset` shows the maps for a material, `submit_job` documents `material
   `web/core/sdk.js` + `components/drawer.js` (`registerPreview`, material info rows, Download opens the export dialog), `components/exportdialog.js` (Materials card, `convert.material`), `components/results.js` (size and seam badges),
   `components/paramform.js` + `components/taskstudio.js` (`show_if: {has_input: <slot key>}`), `studios/library.js` (Materials filter), `studios/i3d/common.js` (`export function mvScene`).
   MCP: `material_view`-style previews in `get_asset`, `submit_job` / `export_assets` / `get_info` topics for materials (`scripts/mcp_server.py`, read-only hints in `workers/studio_mcp.py`, `app/plugins/assistant.py`).
+- Optional Rodin image-to-GLB adapter. Registry and web picker skip `explicit_only` models in automatic
+  fallback. Jobs, precheck, web cost dialogs and MCP pass an optional `confirm_mode` to bind approval to a
+  key mode. Worker, downloader, CLI detection and local prompt server environments omit `HYPER3D_API_KEY`.

@@ -228,7 +228,7 @@ class LLMSupervisor:
         log = (config.LOGS / "prompt_llm.log").open("a")
         log.write(f"\n=== {time.ctime()} starting {m['name']}: {' '.join(cmd)}\n")
         log.flush()
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("PYTHON", "VIRTUAL_ENV"))}
+        env = {k: v for k, v in os.environ.items() if k != "HYPER3D_API_KEY" and not k.startswith(("PYTHON", "VIRTUAL_ENV"))}
         env.update(HF_HUB_OFFLINE="1", CUDA_CACHE_MAXSIZE="4294967296")
         self.state, self.which, self.error = "starting", which, ""
         self.last_request = time.time()

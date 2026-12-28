@@ -629,6 +629,7 @@ class JobReq(BaseModel):
     title: str = ""
     meta: dict = Field(default_factory=dict)
     handler: str | None = None
+    confirm_mode: str | None = None
     confirm_cost: bool = False      # cloud: the user accepted the cost estimate (409 kind "confirm" otherwise)
     confirm_upload: bool = False    # cloud: the user accepted sending input files to the provider (409 kind "consent")
 
@@ -656,6 +657,7 @@ def job_cancel(job_id: str):
 
 
 class RetryReq(BaseModel):
+    confirm_mode: str | None = None
     confirm_cost: bool = False
     confirm_upload: bool = False
 
@@ -663,7 +665,7 @@ class RetryReq(BaseModel):
 @app.post("/api/jobs/{job_id}/retry")
 def job_retry(job_id: str, req: RetryReq | None = None):
     req = req or RetryReq()
-    return C().jobs.retry(job_id, confirm_cost=req.confirm_cost, confirm_upload=req.confirm_upload)
+    return C().jobs.retry(job_id, confirm_cost=req.confirm_cost, confirm_upload=req.confirm_upload, confirm_mode=req.confirm_mode)
 
 
 @app.delete("/api/jobs")

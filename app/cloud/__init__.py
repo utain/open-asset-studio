@@ -14,10 +14,10 @@ import httpx
 
 from ..jobs import JobCancelled, JobContext, JobError
 from ..providers import PROVIDERS, ProviderError, Providers, estimate_cost, fmt_usd
-from . import elevenlabs, fal, gemini, mesh3d, openai, openrouter, replicate
+from . import elevenlabs, fal, gemini, mesh3d, openai, openrouter, replicate, rodin
 from .base import CloudRun
 
-ADAPTERS = {"fal": fal.run, "replicate": replicate.run, "openai": openai.run, "gemini": gemini.run,
+ADAPTERS = {"rodin": rodin.run, "fal": fal.run, "replicate": replicate.run, "openai": openai.run, "gemini": gemini.run,
             "elevenlabs": elevenlabs.run, "meshy": mesh3d.meshy, "tripo": mesh3d.tripo, "openrouter": openrouter.run}
 
 
@@ -43,7 +43,11 @@ def precheck(P: Providers, spec: dict, model: dict | None, params: dict, inputs:
     local = P.is_local_provider(pid)
     if not local and not P.cloud_allowed():
         raise ProviderError("Cloud models are switched off.", "cloud_disabled", "Turn on “Allow cloud” on the Providers page.")
-    if pid in PROVIDERS and not P.get_key(pid):
+    if pid == "rodin":
+        if spec.get("model") != model["id"] or len(inputs or []) != 1:
+            raise ProviderError("Choose Rodin explicitly and supply one concept image.", "input")
+        rodin.check_base(P)
+    elif pid in PROVIDERS and not P.get_key(pid):
         raise ProviderError(f"No API key for {label}.", "missing_key", "Add it on the Providers page.")
     n_in = len(inputs or [])
     if n_in and not P.upload_acknowledged(pid):
@@ -61,13 +65,28 @@ def precheck(P: Providers, spec: dict, model: dict | None, params: dict, inputs:
     confirmed = bool(spec.get("confirm_cost"))
     token = None
     if not local:
-        P.spend.check(est, pid, confirmed=confirmed, model_id=model["id"])
+        if pid == "rodin":
+            revision = P.rodin_revision
+            mode = P.rodin_mode()
+            if (model.get("cloud") or {}).get("key_mode", mode) != mode:
+                raise ProviderError("Rodin settings changed. Refresh models and confirm again.", "input")
+            confirmed = confirmed and spec.get("confirm_mode") == mode
+            if mode == "trial":
+                est = 0.0
+        try:
+            P.spend.check(est, pid, confirmed=confirmed, model_id=model["id"])
+        except ProviderError as e:
+            if pid != "rodin" or e.kind != "confirm":
+                raise
+            e.data["confirm_mode"] = mode
+            raise ProviderError(f"{rodin.NOTICE[mode]} {e}", "confirm", e.fix, e.data) from None
         if not dry:
             token = "r" + secrets.token_hex(6)
             P.spend.reserve(token, est)
     return {"cost": {"estimate_usd": est, "currency": "USD", "provider": pid, "provider_label": label,
                      "confirmed": confirmed, "local": local, "pricing_checked": model.get("pricing_checked")},
-            "_cost_reserve": token}
+            "_cost_reserve": token,
+            **({"_rodin_revision": revision, "_rodin_mode": mode} if pid == "rodin" else {})}
 
 
 def run_job(P: Providers, ctx: JobContext):
@@ -145,6 +164,8 @@ def test_provider(P: Providers, pid: str) -> dict:
     """{ok, message, details}: a free authenticated call. Never returns the key or account identity."""
     if not P.known(pid):
         raise ProviderError(f"Unknown provider '{pid}'.", "input")
+    if pid == "rodin":
+        return rodin.test_key(P)
     if not P.get_key(pid) and pid in PROVIDERS:
         return {"ok": False, "message": "No key set.", "details": {}}
     t0 = time.time()

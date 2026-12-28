@@ -1,6 +1,6 @@
 # Cloud (API) models. Schema: docs/CONTRACTS.md section 8. Backend kind `cloud`: no venv / weights; status is
 # cloud_disabled (global switch off) | missing_key | ready, computed by app/plugins/providers.py.
-# `provider` = fal | replicate | openrouter | openai | gemini | elevenlabs | meshy | tripo | openai_compat:<name>
+# `provider` = fal | replicate | openrouter | openai | gemini | elevenlabs | meshy | tripo | rodin | openai_compat:<name>
 # `remote_model` / `remote: {task: id}` = the provider's model / endpoint id. `request` = how params map to the
 # provider's input (app/cloud/common.py). `pricing` (USD) drives the estimate on the Generate button and the
 # budget / confirm checks; prices change: `pricing_checked` + `pricing_source` say where a number came from, the
@@ -441,6 +441,23 @@ models:
       - {name: pbr, label: PBR, type: bool, default: true, group: basic}
       - {name: face_limit, label: Face limit, type: int, min: 1000, max: 200000, default: 50000, group: advanced}
       - *seed
+
+  - id: rodin-image3d
+    name: Rodin Gen-2.5 Low image to 3D
+    modality: mesh
+    tasks: [shape]
+    backend: cloud
+    provider: rodin
+    remote_model: Gen-2.5-Low
+    explicit_only: true
+    order: 65
+    summary: "One concept image to a triangle GLB with PBR textures. Limited public trial or personal key."
+    features: {pbr: true}
+    license: {name: "Hyper3D terms", commercial: true, verify: true, note: "Trial for evaluation only. Verify your plan and input rights before commercial use."}
+    pricing: {credits: 0.5, per_credit: 1.50}
+    pricing_source: https://hyper3d.ai/pricing
+    unverified: "Personal key estimate only. Credit prices depend on plan. Trial availability is limited."
+    params: []
 
   - id: meshy-image3d
     name: Meshy 7.1 image to 3D
