@@ -130,7 +130,7 @@ async function guard(err, spec) {
           h('dt', 'Ask above'), h('dd', `${fmtUsd(d.confirm_usd)} per job`)),
         h('p.dim', { style: { margin: 0, fontSize: '12.5px' } }, 'List prices can be stale; the provider bills its current price. Change the threshold on the Providers page.'),
         h('a', { href: '#/providers', on: { click: () => navigate('providers') } }, 'Open Providers')) });
-    return ok ? { ...spec, confirm_cost: true } : null;
+    return ok ? { ...spec, confirm_cost: true, confirm_mode: d.confirm_mode } : null;
   }
   if (err.kind === 'consent') {
     const ok = await ask({ title: `Send files to ${d.provider_label || 'the provider'}?`, icon: 'upload', ok: 'Allow and run',
@@ -150,7 +150,7 @@ async function before(spec) {
   let s = spec;
   for (let i = 0; i < 3; i++) {
     let r;
-    try { r = await api.post('/api/x/providers/precheck', { task: s.task, model: s.model, params: s.params, inputs: s.inputs, confirm_cost: !!s.confirm_cost, confirm_upload: !!s.confirm_upload }); }
+    try { r = await api.post('/api/x/providers/precheck', { task: s.task, model: s.model, params: s.params, inputs: s.inputs, confirm_mode: s.confirm_mode, confirm_cost: !!s.confirm_cost, confirm_upload: !!s.confirm_upload }); }
     catch { return s; }                       // precheck unavailable: the submit's own checks still apply
     if (r.ok || !['confirm', 'consent'].includes(r.kind)) return s;   // other refusals come back from the submit
     s = await guard({ kind: r.kind, message: r.error, data: r }, s);

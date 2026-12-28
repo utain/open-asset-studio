@@ -92,6 +92,15 @@ PROVIDERS: dict[str, dict] = {
                  "Voices are AI-generated: disclose it.",
         "test": "Reads the subscription and remaining characters (GET /user/subscription, free).",
     },
+    "rodin": {
+        "label": "Hyper3D Rodin", "env": ["HYPER3D_API_KEY"], "auth": ("Authorization", "Bearer {key}"),
+        "base": {"api": "https://api.hyper3d.com/api/v2"}, "modalities": ["mesh"],
+        "keys_url": "https://hyper3d.ai/api-dashboard", "pricing_url": "https://hyper3d.ai/pricing",
+        "terms_url": "https://hyper3d.ai/legal/terms",
+        "terms": "Without a personal key, uses a shared, rate-limited public trial for evaluation. "
+                 "Use non-sensitive images only. Personal keys may be charged. Check plan terms before commercial use.",
+        "test": "Check your configured key with GET /check_balance (no generation).",
+    },
     "meshy": {
         "label": "Meshy", "env": ["MESHY_API_KEY"], "auth": ("Authorization", "Bearer {key}"),
         "base": {"api": "https://api.meshy.ai/openapi"}, "modalities": ["mesh"],
@@ -289,7 +298,7 @@ class Spend:
                 f"Monthly cloud budget reached: {fmt_usd(spent + pending)} of {fmt_usd(budget)} used this month"
                 + (f", this job needs about {fmt_usd(est)}." if est else "."),
                 "budget", "Raise the monthly budget on the Providers page, or use a local model.", data)
-        if not confirmed and (est is None or (est > 0 and est >= thr)):
+        if not confirmed and (provider_id == "rodin" or est is None or (est > 0 and est >= thr)):
             msg = (f"This job costs about {fmt_usd(est)} on {p.label(provider_id)}." if est is not None
                    else f"The price of this {p.label(provider_id)} job is unknown.")
             raise ProviderError(msg, "confirm", "Confirm to run it (the threshold is set on the Providers page).", data)
@@ -399,8 +408,9 @@ def _which(name: str) -> str | None:
 
 def _run(cmd: list[str], timeout: float = 8.0) -> tuple[int, str]:
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL,
-                           env={**os.environ, "NO_COLOR": "1", "CI": "1"})
+        env = {**os.environ, "NO_COLOR": "1", "CI": "1"}
+        env.pop("HYPER3D_API_KEY", None)
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL, env=env)
         return r.returncode, (r.stdout or "") + (r.stderr or "")
     except (OSError, subprocess.SubprocessError) as e:
         return -1, str(e)
@@ -459,6 +469,7 @@ class Providers:
         self._lock = threading.RLock()
         self._secrets: dict = {"keys": {}}
         self.state: dict = json.loads(json.dumps(DEFAULTS))
+        self.rodin_revision = 0
         self._load()
         self.spend = Spend(self, self.dir / "spend.jsonl")
         self._cli_cache: tuple[float, list] | None = None
@@ -490,7 +501,7 @@ class Providers:
     def _changed(self, what: str):
         """Keys / switch / endpoints / prices changed: recompute cloud model status, tell every page."""
         if self.registry is not None:
-            if what in ("endpoints", "prices"):
+            if what in ("endpoints", "prices", "rodin_key"):
                 self.registry.reload()
             else:
                 self.registry.recompute(lambda m: self.is_cloud_model(m))
@@ -528,6 +539,8 @@ class Providers:
     def get_key(self, provider_id: str) -> str | None:
         """Secrets file first, then the provider's environment variable(s). Never send the result to a browser."""
         k = self._secrets["keys"].get(provider_id)
+        if provider_id == "rodin":
+            return (k or "").strip() or os.environ.get("HYPER3D_API_KEY", "").strip() or None
         if k:
             return k
         for env in (PROVIDERS.get(provider_id) or {}).get("env", []):
@@ -538,11 +551,11 @@ class Providers:
     def key_info(self, pid: str) -> dict:
         """Public description of a key: never the key itself (only the last 4 characters of long keys)."""
         src, key, env = None, None, None
-        if self._secrets["keys"].get(pid):
+        if (self._secrets["keys"].get(pid) or "").strip():
             src, key = "file", self._secrets["keys"][pid]
         else:
             for e in (PROVIDERS.get(pid) or {}).get("env", []):
-                if os.environ.get(e):
+                if os.environ.get(e, "").strip():
                     src, key, env = "env", os.environ[e], e
                     break
         return {"set": bool(key), "source": src, "env": env, "last4": key[-4:] if key and len(key) >= 16 else None,
@@ -556,14 +569,18 @@ class Providers:
             raise ProviderError("That does not look like an API key (empty, too long or contains spaces).", "input")
         with self._lock:
             self._secrets["keys"][pid] = key
+            if pid == "rodin":
+                self.rodin_revision += 1
             self._save_secrets()
-        self._changed("keys")
+        self._changed("rodin_key" if pid == "rodin" else "keys")
 
     def delete_key(self, pid: str):
         with self._lock:
             self._secrets["keys"].pop(pid, None)
+            if pid == "rodin":
+                self.rodin_revision += 1
             self._save_secrets()
-        self._changed("keys")
+        self._changed("rodin_key" if pid == "rodin" else "keys")
 
     def headers(self, pid: str) -> dict:
         key = self.get_key(pid)
@@ -768,6 +785,14 @@ class Providers:
             m["pricing"] = {k: v for k, v in ov.items() if not k.startswith("_")}
             m["pricing_overridden"] = ov.get("_set") or True
 
+        if pid == "rodin":
+            m["cloud"]["key_mode"] = self.rodin_mode()
+            if m["cloud"]["key_mode"] == "trial":
+                m["pricing"] = {"per_request": 0}
+
+    def rodin_mode(self) -> str:
+        return "trial" if self.get_key("rodin") in (None, "vibecoding") else "personal"
+
     def model_status(self, m: dict, b: dict) -> dict | None:
         pid = m.get("provider")
         if not pid or not self.known(pid):
@@ -777,7 +802,7 @@ class Providers:
         if not local and not self.cloud_allowed():
             return {"status": "cloud_disabled", "kind": "cloud_disabled", "reason": "Cloud models are switched off",
                     "fix": "Turn on “Allow cloud” on the Providers page"}
-        if not self.get_key(pid) and pid in PROVIDERS:
+        if pid in PROVIDERS and pid != "rodin" and not self.get_key(pid):
             envs = PROVIDERS[pid]["env"]
             return {"status": "missing_key", "kind": "missing_key", "reason": f"No API key for {self.label(pid)}",
                     "fix": f"Add a key on the Providers page (or set {envs[0]})"}

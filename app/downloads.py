@@ -58,6 +58,7 @@ class Downloads:
 
     def _runner(self, args: list[str]) -> subprocess.Popen:
         env = {**os.environ, "HF_HUB_OFFLINE": "0", "HF_HUB_DISABLE_XET": "1", "PYTHONUNBUFFERED": "1"}
+        env.pop("HYPER3D_API_KEY", None)
         return procs.spawn([sys.executable, "-m", "app.dl_runner", *args], cwd=str(config.STUDIO), env=env,
                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, start_new_session=True)
 

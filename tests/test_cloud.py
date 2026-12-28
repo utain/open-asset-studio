@@ -1,15 +1,20 @@
 """Cloud providers: secrets never leave the core, secrets file mode, budget / confirm, cloud jobs bypass the GPU
 queue, the "Allow cloud" refusal. End-to-end adapter runs against tests/fixtures/cloud_mock.py are a separate
 script (see docs/CONTRACTS.md section 8.6)."""
+import json
 import os
+import struct
+from types import SimpleNamespace
 import threading
 import time
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from app import config
+from app import cloud, config
+from app.cloud import rodin
 from app.jobs import handler
 from app.providers import PROVIDERS, ProviderError, Providers, estimate_cost
 
@@ -203,3 +208,190 @@ def test_cloud_jobs_do_not_take_the_gpu_lock(client, monkeypatch):
         release.set()
         _wait(c, g["id"])
         _wait(c, g2["id"])
+
+
+# ------------------------------------------------------------------ Rodin (HTTP transport only, no live requests)
+TASK = "10000000-0000-4000-8000-000000000001"
+IDS = ["20000000-0000-4000-8000-000000000001", "30000000-0000-4000-8000-000000000001"]
+SUBMITTED = {"uuid": TASK, "jobs": {"subscription_key": "private-subscription", "uuids": IDS}}
+DONE = {"jobs": [{"uuid": i, "status": "Done"} for i in IDS]}
+MODEL = {"id": "rodin-image3d", "provider": "rodin", "remote_model": "Gen-2.5-Low", "pricing": {"per_request": 0.75}}
+FILE = "https://assets.example.invalid/file?signature=private"
+SCENE = b'{"asset":{"version":"2.0"}} '
+GLB = struct.pack("<4sIIII", b"glTF", 2, 20 + len(SCENE), len(SCENE), 0x4E4F534A) + SCENE
+
+
+@pytest.fixture
+def rodin_http(monkeypatch):
+    calls, answers, waits = [], [], []
+    monkeypatch.delenv("STUDIO_CLOUD_MOCK")
+
+    def respond(self, req):
+        calls.append(req)
+        req.read()
+        answer = answers.pop(0)
+        return answer if isinstance(answer, httpx.Response) else httpx.Response(201, json=answer)
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", respond)
+    monkeypatch.setattr(rodin, "_wait", lambda r, delay, deadline: waits.append(delay))
+    return calls, answers, waits
+
+
+@pytest.fixture
+def run_rodin(tmp_path, rodin_http):
+    p = Providers(tmp_path)
+    p.set_allowed(True)
+    p.acknowledge_upload("rodin")
+    path = tmp_path / "my-private-name.png"
+    Image.new("RGBA", (8, 8)).save(path)
+    ctx = SimpleNamespace(params={}, job={"task": "shape"}, scratch=tmp_path, cancel_event=threading.Event(),
+                          input_assets=lambda: [{"type": "image", "path": path, "role": "image"}],
+                          progress=lambda *a, **kw: None)
+    r = cloud.CloudRun(ctx, p, MODEL)
+
+    def confirm():
+        ctx.job.update(cloud.precheck(p, {"model": MODEL["id"], "confirm_cost": True, "confirm_mode": p.rodin_mode()},
+                                       MODEL, {}, ["a"], dry=True))
+
+    yield r, confirm
+    r.close()
+
+
+@pytest.mark.parametrize("env,saved,key", [(None, None, "vibecoding"), ("  ", None, "vibecoding"),
+                                           (" env-key ", None, "env-key"), ("env-key", KEY, KEY)])
+def test_rodin_lifecycle(rodin_http, run_rodin, monkeypatch, env, saved, key):
+    calls, answers, waits = rodin_http
+    r, confirm = run_rodin
+    if env:
+        monkeypatch.setenv("HYPER3D_API_KEY", env)
+    if saved:
+        r.p.set_key("rodin", saved)
+    confirm()
+    answers.extend([SUBMITTED, {"jobs": DONE["jobs"][:1]}, httpx.Response(429, headers={"Retry-After": "19"}),
+                    DONE, {"list": [{"name": "preview.webp"}, {"name": "prop.GLB", "url": FILE}]},
+                    httpx.Response(200, content=GLB)])
+    rodin.run(r)
+    assert waits == [5, 10, 19]
+    assert [str(c.url) for c in calls] == [rodin.API + x for x in ("/rodin", "/status", "/status", "/status", "/download")] + [FILE]
+    assert all(c.headers["Authorization"] == "Bearer " + key for c in calls[:-1])
+    assert "Authorization" not in calls[-1].headers
+    assert b'name="images"; filename="concept.png"' in calls[0].content and b"Gen-2.5-Low" in calls[0].content
+    assert json.loads(calls[1].content) == {"subscription_key": "private-subscription"}
+    assert json.loads(calls[-2].content) == {"task_uuid": TASK}
+    assert r.files[0]["path"].read_bytes() == GLB and r.request_ids == [TASK]
+    if not saved:
+        assert not r.p.secrets_path.exists()
+
+
+@pytest.mark.parametrize("personal", [True, False])
+@pytest.mark.parametrize("response", [httpx.Response(401), httpx.Response(429), httpx.Response(503),
+                                      httpx.Response(307, headers={"Location": FILE}),
+                                      {"error": "API_INSUFFICIENT_FUNDS", "message": KEY}])
+def test_rodin_never_switches_or_replays(run_rodin, rodin_http, personal, response):
+    r, confirm = run_rodin
+    calls, answers, _ = rodin_http
+    if personal:
+        r.p.set_key("rodin", KEY)
+    confirm()
+    answers.append(response)
+    with pytest.raises(ProviderError) as e:
+        rodin.run(r)
+    assert len(calls) == 1 and calls[0].headers["Authorization"] == "Bearer " + (KEY if personal else "vibecoding")
+    assert KEY not in str(e.value) + e.value.fix and ("trial" in e.value.fix) != personal
+
+
+@pytest.mark.parametrize("replies", [
+    [SUBMITTED, {"error": "NO_SUCH_TASK"}],
+    [SUBMITTED, {"jobs": [{"status": "Failed"}]}],
+    [SUBMITTED, DONE, {"error": "NO_SUCH_TASK"}],
+    [SUBMITTED, DONE, {"list": []}],
+    [SUBMITTED, DONE, {"list": [{"name": "a.glb", "url": FILE}]}, httpx.Response(302, headers={"Location": FILE})],
+    [SUBMITTED, DONE, {"list": [{"name": "a.glb", "url": FILE}]}, httpx.Response(200, content=GLB[:-2])],
+    [SUBMITTED, DONE, {"list": [{"name": "a.glb", "url": "http://example.invalid"}]}],
+    [SUBMITTED, DONE, {"list": [{"name": "a.glb", "url": FILE}]}, httpx.Response(200, content=b"html")],
+])
+def test_rodin_rejects_bad_results(run_rodin, rodin_http, replies):
+    r, confirm = run_rodin
+    confirm()
+    rodin_http[1].extend(replies)
+    with pytest.raises(ProviderError):
+        rodin.run(r)
+    assert not r.files and len(rodin_http[0]) == len(replies)
+
+
+def test_rodin_no_implicit_upload_or_mode_change(run_rodin, rodin_http):
+    r, confirm = run_rodin
+    with pytest.raises(ProviderError, match="explicitly"):
+        cloud.precheck(r.p, {}, MODEL, {}, ["a"])
+    confirm()
+    r.p.set_key("rodin", KEY)
+    with pytest.raises(ProviderError, match="settings changed"):
+        rodin.run(r)
+    confirm()
+    r.p.state["base_urls"] = {"rodin": "https://other.invalid"}
+    with pytest.raises(ProviderError, match="official"):
+        rodin.run(r)
+    assert not rodin_http[0]
+
+
+@pytest.fixture
+def isolated_router(monkeypatch):
+    # Plugin setup appends routes and nests lifespan handlers on every TestClient startup.
+    from app.main import app, lifespan
+    monkeypatch.setattr(app.router, "routes", list(app.router.routes))
+    monkeypatch.setattr(app.router, "lifespan_context", lifespan)
+
+
+def test_rodin_studio(isolated_router, client, rodin_http, tmp_path):
+    c, core = client
+    calls, answers, _ = rodin_http
+    path = tmp_path / "input.png"
+    Image.new("RGB", (8, 8)).save(path)
+    asset = core.assets.upload("default", path.name, path)
+    spec = {"task": "shape", "model": MODEL["id"], "inputs": [{"asset": asset["id"], "role": "image"}]}
+    assert c.post("/api/jobs", json=spec).json()["kind"] == "cloud_disabled"
+    c.put("/api/x/providers/allow", json={"on": True})
+    assert core.registry.default_for("shape") != MODEL["id"]
+    assert c.post("/api/jobs", json=spec).json()["kind"] == "consent"
+    spec["confirm_upload"] = True
+    ask = c.post("/api/x/providers/precheck", json=spec).json()
+    assert ask["kind"] == "confirm" and ask["confirm_mode"] == "trial" and not calls
+    spec.update(confirm_cost=True, confirm_mode="trial")
+    answers.extend([SUBMITTED, DONE, {"list": [{"name": "a.glb", "url": FILE}]}, httpx.Response(200, content=GLB)])
+    job = _wait(c, c.post("/api/jobs", json=spec).json()["id"])
+    assert job["status"] == "done" and job["cost"]["usd"] == 0
+    mesh = c.get("/api/assets/" + job["outputs"][0]).json()
+    assert mesh["cloud"]["request_ids"] == [TASK] and mesh["parents"] == [asset["id"]]
+    assert "private-subscription" not in str(job) and FILE not in str(mesh)
+    c.put("/api/x/providers/keys/rodin", json={"key": KEY})
+    assert c.post("/api/jobs", json=spec).json()["confirm_mode"] == "personal"
+    assert c.post("/api/jobs/" + job["id"] + "/retry").json()["confirm_mode"] == "personal"
+    core.providers.set_limits(budget_usd=0.10)
+    spec["confirm_mode"] = "personal"
+    assert c.post("/api/jobs", json=spec).json()["kind"] == "budget" and len(calls) == 4
+
+
+def test_rodin_personal_key_check_and_env(rodin_http, tmp_path, monkeypatch):
+    from app.registry import worker_env
+    calls, answers, _ = rodin_http
+    p = Providers(tmp_path)
+    p.set_allowed(True)
+    assert not cloud.test_provider(p, "rodin")["ok"] and not calls
+    monkeypatch.setenv("HYPER3D_API_KEY", KEY)
+    assert "HYPER3D_API_KEY" not in worker_env({})
+    answers.append(httpx.Response(200, json={"balance": 1, "usage": [KEY]}))
+    result = cloud.test_provider(p, "rodin")
+    assert result["ok"] and KEY not in str(result)
+    assert len(calls) == 1 and str(calls[0].url) == rodin.API + "/check_balance"
+    assert calls[0].headers["Authorization"] == "Bearer " + KEY
+
+
+def test_rodin_key_is_fixed_after_submit(run_rodin, rodin_http, monkeypatch):
+    calls, answers, _ = rodin_http
+    r, confirm = run_rodin
+    confirm()
+    monkeypatch.setattr(rodin, "_wait", lambda *args: r.p.set_key("rodin", KEY))
+    answers.extend([SUBMITTED, {"jobs": [{"status": "Failed"}]}])
+    with pytest.raises(ProviderError, match="generation failed"):
+        rodin.run(r)
+    assert [c.headers["Authorization"] for c in calls] == ["Bearer vibecoding"] * 2

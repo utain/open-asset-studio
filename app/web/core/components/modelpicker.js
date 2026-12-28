@@ -68,7 +68,7 @@ export class ModelPicker {
     if (isOverridden(`defaults.${this.task}`) && ok(def)) return def;
     const remembered = prefs.get(`model.${this.task}`);
     return (ok(remembered) && remembered) || (ok(def) && def)
-      || list.find(m => m.status.status === 'ready')?.id || def || list[0]?.id || null;
+      || list.find(m => !m.explicit_only && m.status.status === 'ready')?.id || def || list.find(m => !m.explicit_only)?.id || null;
   }
   get model() { return store.modelsById.get(this.value) || null; }
   setTask(task) { this.task = task; const cur = this.model; if (!cur || !cur.tasks.includes(task)) this.value = this._initial(); this._render(); this.onChange?.(this.model, true); }

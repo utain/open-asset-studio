@@ -446,7 +446,8 @@ class Registry:
             d = (s.get("defaults") or {}).get(task)
             if d in self.models and task in self.models[d]["tasks"]:
                 return d
-        cands = [m for m in self.models.values() if task in m["tasks"] and not m.get("test")]
+        cands = [m for m in self.models.values() if task in m["tasks"] and not m.get("test")
+                 and not m.get("explicit_only")]
         # local models first: a paid cloud model only becomes the implicit default when nothing local can do the task
         cands.sort(key=lambda m: self.backends.get(m.get("backend", ""), {}).get("kind") == "cloud")
         for m in cands:
@@ -507,7 +508,7 @@ class Registry:
 
 def worker_env(backend: dict) -> dict:
     """Environment of a backend subprocess: offline Hub, no user site, the backend's own extra variables."""
-    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "VIRTUAL_ENV", "PYTHONHOME")}
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "VIRTUAL_ENV", "PYTHONHOME", "HYPER3D_API_KEY")}
     env.update(HF_HUB_OFFLINE="1", HF_HUB_DISABLE_XET="1", PYTHONUNBUFFERED="1", PYTHONNOUSERSITE="1",
                TOKENIZERS_PARALLELISM="false", STUDIO_ROOT=str(config.STUDIO))
     if os.environ.get("STUDIO_ONLINE"):

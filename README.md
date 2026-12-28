@@ -185,6 +185,20 @@ but flagged `verify`) or *Non-commercial*. The shield button in the top bar (or 
 (HTTP 403, kind `license`). `license.strict` also refuses *Check licence* models. Details: docs/CONTRACTS.md
 "Profiles, export presets, licence filter".
 
+### Optional Rodin image to 3D
+
+In **Providers**, enable **Allow cloud**. In **3D → Image → 3D**, select **Rodin Gen-2.5 Low**, choose one
+concept image and press Generate. Review the upload and the key mode before continuing. Rodin receives the image
+as a PNG and returns a textured GLB to the library. Only send images you have permission to share.
+
+- Without a configured key, Rodin uses the [public evaluation key](https://github.com/DeemosTech/rodin3d-skills/blob/main/skills/rodin3d-skill/SKILL.md#free-test-key)
+  (`vibecoding`) for that request. It is shared, limited and may be unavailable. Use non-sensitive examples only.
+- For regular use, save a personal key in **Providers → Hyper3D Rodin** or set `HYPER3D_API_KEY` before starting
+  the server. A saved key takes precedence. Personal jobs can consume credits. Check the [current price](https://hyper3d.ai/pricing)
+  and [plan terms](https://hyper3d.ai/legal/terms) before use. Adjust the price estimate in Providers if needed.
+- Failure never switches keys. Cancelling locally or losing the connection may leave a billable job running.
+  Check the provider before retrying. Retry creates a new generation and asks again.
+
 ## Add a model
 
 1. Make sure it runs in one of the backend venvs (see `docs/research/*`), and put the weights in the HF cache.
